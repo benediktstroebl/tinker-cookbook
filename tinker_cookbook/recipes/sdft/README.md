@@ -160,13 +160,45 @@ python -m tinker_cookbook.recipes.sdft.train \
 
 4. **Practical recommendation.** Use SDFT when you need to fine-tune on new data without risking degradation of existing capabilities. Use SFT with a conservative learning rate when you can afford some forgetting and want maximum target-task performance. Optimizing SFT's learning rate and number of steps can also help control retention.
 
+## RLSD: a verifier-driven alternative
+
+[`tinker_cookbook/distillation/rlsd.py`](../../distillation/rlsd.py) implements **RLSD** (RL with Self-Distillation, [Yang et al. 2026](https://arxiv.org/abs/2604.03128)) as a sibling of SDFT. RLSD reuses the same privileged teacher (same model, conditioned on question + ground-truth answer), but rather than minimizing distribution divergence at every token, it runs a standard GRPO loop and uses the teacher's per-token logprob delta only to *modulate the magnitude* of each token's group-relative advantage:
+
+$$\hat{A}_t = A^{(i)} \cdot \big((1 - \lambda) + \lambda \cdot \mathrm{clip}\big(\exp(\mathrm{sign}(A^{(i)}) \cdot \Delta_t),\, 1-\varepsilon_w,\, 1+\varepsilon_w\big)\big)$$
+
+with $\Delta_t = \mathrm{stopgrad}(\log \pi_T(y_t|x,r,y_{<t}) - \log \pi_S(y_t|x,y_{<t}))$. The `sign(A)` factor keeps the *direction* of the gradient under the verifier reward's exclusive control — the teacher only ever scales magnitude — which avoids the privileged-information leakage that breaks naive distribution matching against an answer-conditioned teacher. Plugged into Tinker's `importance_sampling` per-token loss; no custom kernel needed.
+
+Two notes on the implementation choices, both following paper §5.1:
+- **Privileged context is the answer alone, not a reasoning trace.** For the science task, the recipe replaces the dataset's full reasoning chain with `"The answer is X."` so the teacher's privileged context matches the paper. (`answer_only_privileged_context=True`.)
+- **Verifier rewards only well-terminated responses.** `VerifiableEnv.step` gates `reward = correct AND parse_response_succeeds` so on-policy RL can't exploit "right letter visible mid-`<think>`" reward shapes — without this Stage 2 collapses out of its termination behavior.
+
+**Two-stage results: RLSD vs SFT/SDFT at lr=5e-4** (`Qwen/Qwen3.5-35B-A3B`, LoRA-64, 50 steps each stage, single seed)
+
+| Method | Stage 1 TU | Stage 1 Sci | Stage 2 TU | Stage 2 Sci | TU retention |
+|---|---|---|---|---|---|
+| Base | 61.86% | 46.35% | 61.86% | 46.35% | — |
+| SFT | 67.01% | 29.19% | 68.04% | 63.71% | 101% |
+| SDFT | 65.98% | 46.55% | 61.86% | 63.51% | 94% |
+| **RLSD** | 65.98% | 37.87% | 63.92% | 65.48% | **97%** |
+
+Run it the same way as the SDFT runner:
+
+```bash
+uv run python -m tinker_cookbook.recipes.sdft.run_continual_learning_rlsd \
+    learning_rates=5e-4 stages=1,2
+```
+
+Configuration knobs of interest in `ExperimentConfig`: `group_size` (default 8, paper §5.1), `lambda_init=0.5`, `lambda_decay_steps=50`, `epsilon_w=0.2`, and `answer_only_privileged_context=True`.
+
 ## Files
 
 | File | Description |
 |------|-------------|
-| `tinker_cookbook/distillation/sdft.py` | Core: teacher prompts, top-K datum construction, training loop |
-| `tinker_cookbook/recipes/sdft/train.py` | CLI entry point |
-| `tinker_cookbook/recipes/sdft/run_continual_learning.py` | 2-stage experiment runner |
+| `tinker_cookbook/distillation/sdft.py` | SDFT core: teacher prompts, top-K datum construction, training loop |
+| `tinker_cookbook/distillation/rlsd.py` | RLSD core: per-token advantage rescale, `VerifiableEnv`, training loop |
+| `tinker_cookbook/recipes/sdft/train.py` | SDFT CLI entry point |
+| `tinker_cookbook/recipes/sdft/run_continual_learning.py` | 2-stage SDFT/SFT experiment runner |
+| `tinker_cookbook/recipes/sdft/run_continual_learning_rlsd.py` | 2-stage RLSD experiment runner |
 | `tinker_cookbook/recipes/sdft/datasets.py` | Data loading (tool-use, science, thinking model format) |
 | `tinker_cookbook/recipes/sdft/eval.py` | Evaluation (tool-use exact match, science MCQ) |
 | `tinker_cookbook/recipes/sdft/sdft_test.py` | Unit tests |
@@ -174,5 +206,6 @@ python -m tinker_cookbook.recipes.sdft.train \
 ## References
 
 - Shenfeld et al., ["Self-Distillation Enables Continual Learning"](https://arxiv.org/abs/2601.19897), 2026
-- [Official implementation](https://github.com/idanshen/Self-Distillation) (TRL-based, Qwen2.5-7B)
-- [Tinker loss functions](https://tinker-docs.thinkingmachines.ai/tinker/losses) (top-K distillation, cross_entropy)
+- Yang et al., ["Self-Distilled RLVR"](https://arxiv.org/abs/2604.03128), 2026 (RLSD)
+- [Official SDFT implementation](https://github.com/idanshen/Self-Distillation) (TRL-based, Qwen2.5-7B)
+- [Tinker loss functions](https://tinker-docs.thinkingmachines.ai/tinker/losses) (top-K distillation, cross_entropy, importance_sampling)

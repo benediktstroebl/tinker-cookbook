@@ -18,6 +18,7 @@ import tinker
 
 from tinker_cookbook import renderers
 from tinker_cookbook.eval.evaluators import SamplingClientEvaluator
+from tinker_cookbook.renderers.base import get_text_content
 
 logger = logging.getLogger(__name__)
 
@@ -82,11 +83,15 @@ def evaluate_science_correctness(responses: list[str], answers: list[str]) -> li
 
 def extract_actions(text: str) -> list[str]:
     """Extract all Action: fields from model response."""
+    if "</think>" in text:
+        text = text.split("</think>")[-1]
     return re.findall(r"Action:\s*(\w+)", text)
 
 
 def extract_action_inputs(text: str) -> dict[str, str]:
     """Extract and merge all Action Input: JSON blocks from model response."""
+    if "</think>" in text:
+        text = text.split("</think>")[-1]
     json_blocks = re.findall(r"Action Input:\s*(\{.*?\})", text, re.DOTALL)
     combined: dict[str, str] = {}
     for block in json_blocks:
@@ -185,8 +190,10 @@ class SciKnowEvalEvaluator(SamplingClientEvaluator):
             )
 
         results = await asyncio.gather(*tasks)
-        tokenizer = sampling_client.get_tokenizer()
-        responses = [tokenizer.decode(r.sequences[0].tokens) for r in results]
+        responses = [
+            get_text_content(self.renderer.parse_response(list(r.sequences[0].tokens))[0])
+            for r in results
+        ]
 
         scores = evaluate_science_correctness(responses, self.answers)
         accuracy = sum(scores) / len(scores) if scores else 0.0
@@ -237,8 +244,10 @@ class ToolUseEvaluator(SamplingClientEvaluator):
             )
 
         results = await asyncio.gather(*tasks)
-        tokenizer = sampling_client.get_tokenizer()
-        responses = [tokenizer.decode(r.sequences[0].tokens) for r in results]
+        responses = [
+            get_text_content(self.renderer.parse_response(list(r.sequences[0].tokens))[0])
+            for r in results
+        ]
 
         scores = evaluate_tooluse_correctness(responses, self.golden_answers)
         accuracy = sum(scores) / len(scores) if scores else 0.0
